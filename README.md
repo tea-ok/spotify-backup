@@ -67,8 +67,9 @@ Each run writes a new folder named after the date and time, such as `2026-01-31_
 Every song, album and playlist includes its Spotify URI. A folder is named `….partial` until
 everything has been written, so any folder without that suffix is complete.
 
-After each successful backup, folders older than `retention_days` are deleted. The newest complete
-backup is always kept.
+After each successful backup, folders older than `retention_days` (30 by default) are deleted, except
+the last complete backup of each month, which is kept forever. For scale, a library of 5,500 songs and
+2,800 albums takes about 6 MB per backup.
 
 ### Which playlists are included
 
@@ -85,7 +86,7 @@ Settings are in `~/Library/Application Support/spotify-backup/config.json`, whic
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `backup_dir` | `spotify-backup` in iCloud Drive | Where backups are written. The folder that contains it must already exist. |
-| `retention_days` | `7` | How long backups are kept |
+| `retention_days` | `30` | How many days of backups to keep, besides the monthly ones |
 | `extra_playlist_ids` | `[]` | Playlists from other accounts to include, for example `["playlist-id"]`. The ID is the last part of the playlist's URI |
 
 The other values are filled in by `login`. The refresh token is not in this file; it is in the login

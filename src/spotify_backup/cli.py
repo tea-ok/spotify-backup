@@ -146,7 +146,7 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(f"Complete snapshots: {len(snapshots)} in {config.backup_path}")
     if snapshots:
         print(f"Latest: {snapshots[-1].name}")
-    print(f"Retention: {config.retention_days} days")
+    print(f"Retention: {config.retention_days} days, plus the last snapshot of each month")
     print(f"Settings: {STATE_DIR / 'config.json'}")
 
 

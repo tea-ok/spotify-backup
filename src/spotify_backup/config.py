@@ -24,8 +24,8 @@ class Config:
     logged_in_at: str = ""
     # Where snapshots go. The default is the top level of iCloud Drive.
     backup_dir: str = DEFAULT_BACKUP_DIR
-    # Snapshots older than this are removed after a successful backup.
-    retention_days: int = 7
+    # Older snapshots are removed after a successful backup, except the last of each month.
+    retention_days: int = 30
     # Playlists owned by a different account to include anyway.
     extra_playlist_ids: list[str] = field(default_factory=list)
 

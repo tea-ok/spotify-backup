@@ -106,14 +106,23 @@ def is_stale(root: Path, max_age: timedelta, now: datetime) -> bool:
     return not snapshots or now - taken_at(snapshots[-1]) > max_age
 
 
-def prune(root: Path, retention: timedelta, now: datetime) -> list[Path]:
-    """Delete snapshots older than the retention period, but never the newest complete one."""
-    newest = complete_snapshots(root)[-1:]
-    old = [
-        path
-        for path, taken, _ in _snapshots(root)
-        if now - taken > retention and path not in newest
+def expired(root: Path, retention: timedelta, now: datetime) -> list[Path]:
+    """Snapshots past the retention period, except the last complete one of each month.
+
+    Those monthly ones are kept forever, which also means the newest snapshot never expires.
+    """
+    monthly = {
+        (taken_at(path).year, taken_at(path).month): path for path in complete_snapshots(root)
+    }
+    keep = set(monthly.values())
+    return [
+        path for path, taken, _ in _snapshots(root) if now - taken > retention and path not in keep
     ]
+
+
+def prune(root: Path, retention: timedelta, now: datetime) -> list[Path]:
+    """Delete expired snapshots and return them."""
+    old = expired(root, retention, now)
     for path in old:
         shutil.rmtree(path)
     return old

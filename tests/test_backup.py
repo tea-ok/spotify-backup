@@ -177,22 +177,49 @@ class SnapshotTests(Case):
         with self.assertRaisesRegex(api.SpotifyError, "checksum"):
             snapshot.read(path)
 
-    def test_prune_keeps_recent_newest_and_unrelated_folders(self) -> None:
-        for name in (
-            "2026-12-01_120000",
-            "2026-12-10_120000.partial",
-            "2026-12-18_120001",
-            "2026-01-01 notes",
-            "2026-12-01_120000 2",
-        ):
+    def make(self, *names: str) -> None:
+        for name in names:
             (self.root / name).mkdir(parents=True)
-        removed = snapshot.prune(self.root, timedelta(days=7), NOW)
-        self.assertEqual(
-            [p.name for p in removed], ["2026-12-01_120000", "2026-12-10_120000.partial"]
-        )
-        removed = snapshot.prune(self.root, timedelta(days=7), NOW + timedelta(days=300))
-        self.assertEqual(removed, [])
-        self.assertEqual(len(list(self.root.iterdir())), 3)
+
+    def names(self) -> list[str]:
+        return sorted(path.name for path in self.root.iterdir())
+
+    def test_prune_keeps_recent_monthly_and_unrelated_folders(self) -> None:
+        kept = [
+            "2026-01-01 notes",
+            "2026-09-28_120000",  # last of its month, although not on the last day
+            "2026-10-31_120000",
+            "2026-10-31_120000 2",
+            "2026-11-25_120000",  # exactly 30 days old
+            "2026-12-25_110000",
+        ]
+        old = [
+            "2026-09-27_120000",
+            "2026-09-30_120000.partial",  # incomplete, so it cannot stand for its month
+            "2026-10-31_110000",
+            "2026-11-25_115959",
+        ]
+        self.make(*kept, *old)
+        removed = snapshot.prune(self.root, timedelta(days=30), NOW)
+        self.assertEqual([path.name for path in removed], old)
+        self.assertEqual(self.names(), kept)
+
+    def test_newest_survives_a_long_gap(self) -> None:
+        self.make("2026-12-24_120000", "2026-12-25_120000")
+        snapshot.prune(self.root, timedelta(days=30), NOW + timedelta(days=300))
+        self.assertEqual(self.names(), ["2026-12-25_120000"])
+
+    def test_daily_backups_over_more_than_a_year(self) -> None:
+        start = datetime(2027, 1, 1, 12)
+        for day in range(410):  # until 14 February 2028
+            now = start + timedelta(days=day)
+            self.make(now.strftime(snapshot.NAME_FORMAT))
+            snapshot.prune(self.root, timedelta(days=30), now)
+        recent = {now - timedelta(days=n) for n in range(31)}
+        month_ends = {datetime(2027, m, 1, 12) - timedelta(days=1) for m in range(2, 13)}
+        month_ends |= {datetime(2027, 12, 31, 12), datetime(2028, 1, 31, 12)}
+        expected = sorted(day.strftime(snapshot.NAME_FORMAT) for day in recent | month_ends)
+        self.assertEqual(self.names(), expected)
 
 
 class RestoreTests(Case):
