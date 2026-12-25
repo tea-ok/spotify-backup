@@ -24,20 +24,25 @@ def fetch_library(
     ]
     albums.sort(key=lambda album: album["added_at"], reverse=True)
     log(f"Saved albums: {len(albums)}")
-    playlists, same_name = _fetch_playlists(spotify, me, extra_playlist_ids)
+    playlists, followed, same_name = _fetch_playlists(spotify, me, extra_playlist_ids, log)
     log(f"Playlists: {len(playlists)}, with {sum(len(p['items']) for p in playlists)} items")
+    log(f"Followed playlists: {len(followed)}")
     return {
         "liked_songs": liked,
         "saved_albums": albums,
         "playlists": playlists,
+        "followed_playlists": followed,
         "same_name_playlists": same_name,
     }
 
 
 def _fetch_playlists(
-    spotify: Spotify, me: dict[str, Any], extra_ids: Collection[str]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Fetch the playlists this account owns, repeating any that change during the backup."""
+    spotify: Spotify, me: dict[str, Any], extra_ids: Collection[str], log: Callable[[str], None]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (owned playlists with items, followed playlists, followed ones sharing my name).
+
+    Owned playlists that change during the backup are fetched again.
+    """
     items: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     for _ in range(4):
         # Entries can be null, which must not count as duplicates of each other.
@@ -63,11 +68,16 @@ def _fetch_playlists(
     missing = set(extra_ids) - {p["id"] for p in chosen}
     if missing:
         raise SpotifyError(f"Extra playlists not found in the library: {', '.join(missing)}")
+    if len(listed) < len(everything):
+        log(f"Playlists Spotify returned no details for: {len(everything) - len(listed)}")
+    followed = [p for p in listed if p not in chosen]
     my_name = _name(me)
-    same_name = [
-        _playlist(p) for p in listed if p not in chosen and my_name and _name(p["owner"]) == my_name
-    ]
-    return [{**_playlist(p), "items": items[p["id"]][1]} for p in chosen], same_name
+    same_name = [_playlist(p) for p in followed if my_name and _name(p["owner"]) == my_name]
+    return (
+        [{**_playlist(p), "items": items[p["id"]][1]} for p in chosen],
+        [_followed(p) for p in followed],
+        same_name,
+    )
 
 
 def _name(user: dict[str, Any]) -> str:
@@ -84,6 +94,17 @@ def _playlist(p: dict[str, Any]) -> dict[str, Any]:
         "owner_id": p["owner"]["id"],
         "owner_name": p["owner"].get("display_name"),
         "snapshot_id": p["snapshot_id"],
+    }
+
+
+def _followed(p: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": p["name"],
+        "owner_name": p["owner"].get("display_name"),
+        "url": (p.get("external_urls") or {}).get("spotify"),
+        "uri": p["uri"],
+        "owner_id": p["owner"]["id"],
+        "description": p.get("description"),
     }
 
 

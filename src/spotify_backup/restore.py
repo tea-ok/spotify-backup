@@ -35,6 +35,9 @@ def describe(manifest: dict[str, Any], library: dict[str, Any]) -> str:
         total, usable = len(playlist["items"]), len(restorable(playlist["items"]))
         skipped = f", {total - usable} cannot be restored" if usable < total else ""
         lines.append(f"    {playlist['name']}: {total} items{skipped}")
+    lines.append(f"  Playlists to follow: {len(library['followed_playlists'])}")
+    for playlist in library["followed_playlists"]:
+        lines.append(f"    {playlist['name']} (by {playlist['owner_name']})")
     lines.append("Spotify sets new 'date added' values; the originals stay in the snapshot.")
     return "\n".join(lines)
 
@@ -49,7 +52,7 @@ def restore(
 
     Progress is saved so that running it again continues instead of creating duplicates.
     """
-    progress: dict[str, Any] = {"library": False, "created": {}, "done": []}
+    progress: dict[str, Any] = {"library": False, "created": {}, "done": [], "followed": False}
     if progress_file.exists():
         progress = json.loads(progress_file.read_text())
     rejected: list[str] = []
@@ -86,6 +89,19 @@ def restore(
         progress["done"].append(source)
         write_json_atomic(progress_file, progress)
         log(f"Playlist {playlist['name']}: {len(uris)} sent")
+
+    if not progress["followed"]:
+        # Last, so that a playlist that is now private or gone cannot hold up anything else.
+        uris = [playlist["uri"] for playlist in reversed(library["followed_playlists"])]
+        for batch in batched(uris, LIBRARY_BATCH, strict=False):
+            rejected += _add(
+                list(batch),
+                lambda uris: spotify.call("PUT", "/me/library", {"uris": ",".join(uris)}),
+                skip=(400, 403, 404),
+            )
+        progress["followed"] = True
+        write_json_atomic(progress_file, progress)
+        log(f"Followed playlists: {len(uris)} sent")
     return rejected
 
 
@@ -103,15 +119,17 @@ def _create_playlist(spotify: Spotify, playlist: dict[str, Any]) -> str:
     return spotify.call("POST", "/me/playlists", body=body)["id"]
 
 
-def _add(uris: list[str], send: Callable[[list[str]], Any]) -> list[str]:
+def _add(
+    uris: list[str], send: Callable[[list[str]], Any], skip: tuple[int, ...] = (400, 404)
+) -> list[str]:
     """Send a batch. If Spotify rejects it, split it to find and skip only the bad URIs."""
     try:
         send(uris)
         return []
     except ApiError as error:
-        if error.status not in (400, 404):
+        if error.status not in skip:
             raise
         if len(uris) == 1:
             return uris
         middle = len(uris) // 2
-        return _add(uris[:middle], send) + _add(uris[middle:], send)
+        return _add(uris[:middle], send, skip) + _add(uris[middle:], send, skip)

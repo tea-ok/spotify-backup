@@ -50,6 +50,12 @@ class BackupTests(Case):
         self.assertEqual(len(library["playlists"]), 2)
         self.assertEqual(library["same_name_playlists"], [])
 
+    def test_followed_playlists_are_listed_without_fetching_items(self) -> None:
+        followed = self.fetch()["followed_playlists"]
+        self.assertEqual([p["name"] for p in followed], ["List other-sam", "List friend"])
+        self.assertEqual(followed[1]["url"], "https://open.spotify.com/playlist/friend")
+        self.assertNotIn(("GET", "/playlists/friend/items"), self.fake.requests)
+
     def test_removed_local_and_episode_items_keep_their_position(self) -> None:
         self.fake.playlist_items["mine"] = [
             {"added_at": None, "item": None},
@@ -160,6 +166,17 @@ class SnapshotTests(Case):
         with self.assertRaisesRegex(api.SpotifyError, "already exists"):
             snapshot.write(self.root, library, ME, NOW)
 
+    def test_reads_snapshots_from_before_followed_playlists(self) -> None:
+        path = snapshot.write(self.root, self.fetch(), ME, NOW)
+        manifest = json.loads((path / "manifest.json").read_text())
+        for name in ("followed_playlists.json", "followed_playlists.csv"):
+            (path / name).unlink()
+            del manifest["sha256"][name]
+        (path / "manifest.json").write_text(json.dumps(manifest))
+        manifest, library = snapshot.read(path)
+        self.assertEqual(library["followed_playlists"], [])
+        self.assertIn("Playlists to follow: 0", restore.describe(manifest, library))
+
     def test_interrupted_write_is_not_complete(self) -> None:
         with (
             mock.patch.object(snapshot, "_verify", side_effect=OSError("disk full")),
@@ -222,6 +239,9 @@ class SnapshotTests(Case):
         self.assertEqual(self.names(), expected)
 
 
+FOLLOWED = ["spotify:playlist:friend", "spotify:playlist:other-sam"]
+
+
 class RestoreTests(Case):
     def restore(self) -> list[str]:
         library = self.fetch()
@@ -233,7 +253,7 @@ class RestoreTests(Case):
         expected = [f"spotify:track:{n}" for n in range(230) if n != 57]
         self.assertEqual(self.fake.contents, {"new1": expected})
         liked = [f"spotify:track:{n}" for n in reversed(range(120)) if n != 57]
-        self.assertEqual(self.fake.saved, [*liked, "spotify:album:1"])
+        self.assertEqual(self.fake.saved, [*liked, "spotify:album:1", *FOLLOWED])
         self.assertEqual(
             self.fake.created,
             [
@@ -245,6 +265,12 @@ class RestoreTests(Case):
                 }
             ],
         )
+
+    def test_a_followed_playlist_that_became_private_is_skipped(self) -> None:
+        self.fake.bad_uris = {FOLLOWED[0]}
+        self.fake.bad_status = 403
+        self.assertEqual(self.restore(), [FOLLOWED[0]])
+        self.assertEqual(self.fake.saved[-1], FOLLOWED[1])
 
     def test_resumes_without_duplicates(self) -> None:
         def fail_second_batch(method, path):
@@ -262,7 +288,7 @@ class RestoreTests(Case):
         self.restore()
         self.assertEqual(len(self.fake.created), 1)
         self.assertEqual(len(self.fake.contents["new1"]), 230)
-        self.assertEqual(len(self.fake.saved), 121)
+        self.assertEqual(len(self.fake.saved), 123)
 
 
 class ExpiryTests(unittest.TestCase):

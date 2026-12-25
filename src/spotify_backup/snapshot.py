@@ -20,7 +20,7 @@ from .api import SpotifyError
 NAME_FORMAT = "%Y-%m-%d_%H%M%S"
 PARTIAL = ".partial"
 NAME_PATTERN = re.compile(r"(\d{4}-\d\d-\d\d_\d{6})(\.partial)?")
-DATA_FILES = ("liked_songs", "saved_albums", "playlists")
+DATA_FILES = ("liked_songs", "saved_albums", "playlists", "followed_playlists")
 
 
 def write(root: Path, library: dict[str, Any], account: dict[str, Any], now: datetime) -> Path:
@@ -37,6 +37,7 @@ def write(root: Path, library: dict[str, Any], account: dict[str, Any], now: dat
     files = {f"{name}.json": _json(library[name]) for name in DATA_FILES}
     files["liked_songs.csv"] = _csv(library["liked_songs"])
     files["saved_albums.csv"] = _csv(library["saved_albums"])
+    files["followed_playlists.csv"] = _csv(library["followed_playlists"])
     files["playlists.csv"] = _csv(
         [{**p, "items": len(p["items"])} for p in playlists],
     )
@@ -55,7 +56,7 @@ def write(root: Path, library: dict[str, Any], account: dict[str, Any], now: dat
         "created_at": now.astimezone().isoformat(timespec="seconds"),
         "account": {"id": account["id"], "display_name": account.get("display_name")},
         "counts": counts(library),
-        # Not backed up: owned by another account with the same display name.
+        # Followed playlists owned by another account with the same display name.
         "same_name_playlists": library["same_name_playlists"],
         "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
     }
@@ -71,6 +72,7 @@ def counts(library: dict[str, Any]) -> dict[str, int]:
         "saved_albums": len(library["saved_albums"]),
         "playlists": len(library["playlists"]),
         "playlist_items": sum(len(p["items"]) for p in library["playlists"]),
+        "followed_playlists": len(library["followed_playlists"]),
     }
 
 
@@ -83,7 +85,14 @@ def read(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     if manifest.get("complete") is not True or path.name.endswith(PARTIAL):
         raise SpotifyError(f"{path} is not a complete snapshot")
     _verify(path, manifest["sha256"])
-    return manifest, {name: json.loads((path / f"{name}.json").read_text()) for name in DATA_FILES}
+    library = {
+        # Snapshots from before a file was introduced do not have it.
+        name: json.loads((path / f"{name}.json").read_text())
+        if f"{name}.json" in manifest["sha256"]
+        else []
+        for name in DATA_FILES
+    }
+    return manifest, library
 
 
 def _verify(path: Path, checksums: dict[str, str]) -> None:

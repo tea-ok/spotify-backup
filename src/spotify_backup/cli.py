@@ -93,7 +93,7 @@ def cmd_backup(args: argparse.Namespace) -> None:
         print(f"Complete: {path} ({size / 1e6:.2f} MB)")
         for playlist in library["same_name_playlists"]:
             print(
-                f"Not included, owned by another {playlist['owner_name']} "
+                f"Songs not included, owned by another {playlist['owner_name']} "
                 f"({playlist['owner_id']}): {playlist['name']} {playlist['uri']}"
             )
         for old in snapshot.prune(config.backup_path, timedelta(days=config.retention_days), now):

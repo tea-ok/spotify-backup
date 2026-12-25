@@ -31,6 +31,7 @@ def playlist(id: str, owner: str, owner_name: str = "Sam", **extra: Any) -> dict
         "collaborative": False,
         "owner": {"id": owner, "display_name": owner_name},
         "snapshot_id": "s1",
+        "external_urls": {"spotify": f"https://open.spotify.com/playlist/{id}"},
         **extra,
     }
 
@@ -65,6 +66,7 @@ class FakeSpotify:
         self.created: list[dict[str, Any]] = []
         self.contents: dict[str, list[str]] = {}
         self.bad_uris: set[str] = set()
+        self.bad_status = 400
         self.on_request = lambda method, path: None
 
     def __enter__(self) -> FakeSpotify:
@@ -135,7 +137,7 @@ class FakeSpotify:
     def write(self, method: str, path: str, query: dict, body: dict) -> tuple[int, dict, Any]:
         uris = query["uris"].split(",") if "uris" in query else body.get("uris", [])
         if self.bad_uris & set(uris):
-            return 400, {}, {"error": {"status": 400, "message": "Invalid uri"}}
+            return self.bad_status, {}, {"error": {"status": self.bad_status, "message": "Bad"}}
         if (method, path) == ("PUT", "/me/library"):
             assert 0 < len(uris) <= 40
             self.saved += uris

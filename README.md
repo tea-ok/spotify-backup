@@ -5,6 +5,7 @@ Backs up your Spotify library on a Mac every day, as plain JSON and CSV files:
 - liked songs, with the date you added each one
 - saved albums
 - playlists you own, with their songs in order
+- a list of the playlists you follow, so you can follow them again
 
 Backups go to iCloud Drive by default, or any folder you choose. Access to your account is
 read-only. A separate `restore` command can copy a backup into another account.
@@ -62,6 +63,7 @@ Each run writes a new folder named after the date and time, such as `2026-01-31_
 | `saved_albums.json`, `.csv` | Saved albums with the date added |
 | `playlists.json` | Playlists with their items in order |
 | `playlists.csv`, `playlist_items.csv` | The same, one row per playlist and per item |
+| `followed_playlists.json`, `.csv` | Playlists you follow: name, owner and link, without their songs |
 | `manifest.json` | Account, counts and checksums |
 
 Every song, album and playlist includes its Spotify URI. A folder is named `….partial` until
@@ -73,9 +75,12 @@ the last complete backup of each month, which is kept forever. For scale, a libr
 
 ### Which playlists are included
 
-Only playlists owned by your account ID, not ones you follow. If a playlist belongs to a different
-account with the same display name as yours, such as an old account, the backup lists it without
-including it. To include it, add its ID to `extra_playlist_ids`.
+Playlists owned by your account ID are saved with all their songs. For playlists you follow, only the
+name, owner and link are saved, and a restore follows them again.
+
+If a playlist you follow belongs to a different account with the same display name as yours, such as an
+old account, the backup points it out. To save its songs too, add its ID to `extra_playlist_ids`. A
+restore then makes your own copy of it instead of following it.
 
 Spotify's API does not provide playlist folders or the audio of local files.
 
@@ -87,7 +92,7 @@ Settings are in `~/Library/Application Support/spotify-backup/config.json`, whic
 | --- | --- | --- |
 | `backup_dir` | `spotify-backup` in iCloud Drive | Where backups are written. The folder that contains it must already exist. |
 | `retention_days` | `30` | How many days of backups to keep, besides the monthly ones |
-| `extra_playlist_ids` | `[]` | Playlists from other accounts to include, for example `["playlist-id"]`. The ID is the last part of the playlist's URI |
+| `extra_playlist_ids` | `[]` | Followed playlists to save with their songs, for example `["playlist-id"]`. The ID is the last part of the playlist's URI |
 
 The other values are filled in by `login`. The refresh token is not in this file; it is in the login
 Keychain as `spotify-backup`.
@@ -145,7 +150,8 @@ To back up the new account from then on, run `uv run spotify-backup login` with 
 
 - The original "date added" values. Spotify sets new ones, but the originals stay in the backup. Songs
   and albums are added oldest first, so their order is roughly the same.
-- Playlists you follow but don't own, and custom playlist covers, which are not in the backup.
+- Playlists you follow that have since been deleted or made private.
+- Custom playlist covers, which are not in the backup.
 - Local files, and songs Spotify has removed.
 
 Anything Spotify rejects is listed at the end.
