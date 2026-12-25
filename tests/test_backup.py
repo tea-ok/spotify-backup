@@ -1,0 +1,253 @@
+import csv
+import json
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from spotify_backup import api, restore, snapshot
+from spotify_backup.config import Config
+from spotify_backup.library import fetch_library
+
+from .fake_spotify import FakeSpotify, playlist, track
+
+NOW = datetime(2026, 12, 25, 12, 0, 0)
+ME = {"id": "me", "display_name": "Sam"}
+
+
+class Case(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fake = self.enterContext(FakeSpotify())
+        self.enterContext(mock.patch.object(api, "TOKEN_URL", self.fake.url + "/token"))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / "backups"
+        self.sleeps: list[float] = []
+        self.rotated: list[str] = []
+        self.tokens = api.Tokens("client", "original", on_rotate=self.rotated.append)
+        self.spotify = api.Spotify(self.tokens, self.fake.url, self.sleeps.append)
+
+    def fetch(self, **kwargs):
+        return fetch_library(self.spotify, ME, log=lambda _: None, **kwargs)
+
+
+class BackupTests(Case):
+    def test_fetches_everything_in_order(self) -> None:
+        library = self.fetch()
+        self.assertEqual(
+            [t["uri"] for t in library["liked_songs"]], [f"spotify:track:{n}" for n in range(120)]
+        )
+        self.assertEqual([p["uri"] for p in library["playlists"]], ["spotify:playlist:mine"])
+        items = library["playlists"][0]["items"]
+        self.assertEqual([i["uri"] for i in items], [f"spotify:track:{n}" for n in range(230)])
+        self.assertEqual([i["position"] for i in items], list(range(1, 231)))
+
+    def test_same_display_name_is_listed_but_not_included(self) -> None:
+        library = self.fetch()
+        self.assertEqual([p["owner_id"] for p in library["same_name_playlists"]], ["impostor"])
+        self.fake.playlist_items["other-sam"] = []
+        library = self.fetch(extra_playlist_ids=["other-sam"])
+        self.assertEqual(len(library["playlists"]), 2)
+        self.assertEqual(library["same_name_playlists"], [])
+
+    def test_removed_local_and_episode_items_keep_their_position(self) -> None:
+        self.fake.playlist_items["mine"] = [
+            {"added_at": None, "item": None},
+            {
+                "is_local": True,
+                "item": {
+                    "uri": "spotify:local:a:b:c:1",
+                    "type": "track",
+                    "name": "c",
+                    "artists": [],
+                    "album": {"name": "b"},
+                },
+            },
+            {
+                "item": {
+                    "uri": "spotify:episode:e",
+                    "type": "episode",
+                    "name": "Pod",
+                    "show": {"name": "Show", "uri": "spotify:show:s"},
+                }
+            },
+        ]
+        items = self.fetch()["playlists"][0]["items"]
+        self.assertEqual(
+            [i["uri"] for i in items], [None, "spotify:local:a:b:c:1", "spotify:episode:e"]
+        )
+        self.assertEqual(items[2]["album"], "Show")
+        self.assertEqual(restore.restorable(items), ["spotify:episode:e"])
+
+    def test_restarts_when_library_changes_during_paging(self) -> None:
+        def add_song(method, path):
+            if path == "/me/tracks" and self.fake.requests.count((method, path)) == 2:
+                self.fake.liked.insert(0, {"added_at": "x", "track": track(999)})
+
+        self.fake.on_request = add_song
+        uris = [t["uri"] for t in self.fetch()["liked_songs"]]
+        self.assertEqual(len(uris), 121)
+        self.assertEqual(len(set(uris)), 121)
+
+    def test_unstable_order_between_pages_loses_nothing(self) -> None:
+        expected = {f"spotify:track:{n}" for n in range(120)}
+        for passes_affected in (1, 5):
+            with self.subTest(passes_affected=passes_affected):
+                self.fake.requests.clear()
+
+                def swap(method, path, passes=passes_affected):
+                    count = self.fake.requests.count((method, "/me/tracks"))
+                    # Before the second of three pages, so that one song repeats, one is missed.
+                    if path == "/me/tracks" and count % 3 == 2 and count <= 3 * passes:
+                        liked = self.fake.liked
+                        liked[0], liked[60] = liked[60], liked[0]
+
+                self.fake.on_request = swap
+                uris = [t["uri"] for t in self.fetch()["liked_songs"]]
+                self.assertEqual(len(uris), 120)
+                self.assertEqual(set(uris), expected)
+                self.assertEqual(self.fake.requests.count(("GET", "/me/tracks")), 6)
+
+    def test_refetches_a_playlist_edited_during_the_backup(self) -> None:
+        def edit(method, path):
+            if path.endswith("/mine/items") and self.fake.playlists[0]["snapshot_id"] == "s1":
+                self.fake.playlists[0] = playlist("mine", "me", snapshot_id="s2")
+
+        self.fake.on_request = edit
+        self.assertEqual(self.fetch()["playlists"][0]["snapshot_id"], "s2")
+        self.assertEqual(self.fake.requests.count(("GET", "/playlists/mine/items")), 6)
+
+    def test_retries_rate_limits_and_server_errors(self) -> None:
+        self.tokens.get()
+        self.fake.faults = [(429, {"Retry-After": "7"}, None), (503, {}, None)]
+        self.assertEqual(self.spotify.me()["id"], "me")
+        self.assertEqual(self.sleeps, [8, 10])
+
+    def test_quota_errors_are_not_retried(self) -> None:
+        self.tokens.get()
+        error = {"error": {"status": 429, "message": "x", "reason": "QUOTA_EXCEEDED"}}
+        self.fake.faults = [(429, {"Retry-After": "7200"}, error)]
+        with self.assertRaisesRegex(api.SpotifyError, "120 minutes"):
+            self.spotify.me()
+        self.assertEqual(self.sleeps, [])
+
+    def test_saves_rotated_token_and_refreshes_after_401(self) -> None:
+        self.spotify.me()
+        self.assertEqual(self.rotated, ["rotated"])
+        self.fake.access_token = "something else"
+        self.assertEqual(self.spotify.me()["id"], "me")
+
+    def test_expired_login(self) -> None:
+        self.fake.faults = [(400, {}, {"error": "invalid_grant", "error_description": "x"})]
+        with self.assertRaises(api.LoginExpired):
+            self.spotify.me()
+
+
+class SnapshotTests(Case):
+    def test_round_trip_and_csv(self) -> None:
+        library = self.fetch()
+        path = snapshot.write(self.root, library, ME, NOW)
+        self.assertEqual(path.name, "2026-12-25_120000")
+        manifest, loaded = snapshot.read(path)
+        self.assertEqual(manifest["counts"]["playlist_items"], 230)
+        self.assertEqual(loaded["playlists"], library["playlists"])
+        with (path / "liked_songs.csv").open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(rows[5]["name"], "Söng 5")
+        self.assertEqual(rows[5]["artists"], "A; B")
+        with (path / "playlist_items.csv").open(newline="") as f:
+            self.assertEqual(len(list(csv.DictReader(f))), 230)
+        with self.assertRaisesRegex(api.SpotifyError, "already exists"):
+            snapshot.write(self.root, library, ME, NOW)
+
+    def test_interrupted_write_is_not_complete(self) -> None:
+        with (
+            mock.patch.object(snapshot, "_verify", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            snapshot.write(self.root, self.fetch(), ME, NOW)
+        self.assertEqual(snapshot.complete_snapshots(self.root), [])
+        self.assertTrue(snapshot.is_stale(self.root, timedelta(days=7), NOW))
+        with self.assertRaises(api.SpotifyError):
+            snapshot.read(self.root / "2026-12-25_120000.partial")
+
+    def test_damaged_snapshot_is_refused(self) -> None:
+        path = snapshot.write(self.root, self.fetch(), ME, NOW)
+        (path / "liked_songs.json").write_text("[]")
+        with self.assertRaisesRegex(api.SpotifyError, "checksum"):
+            snapshot.read(path)
+
+    def test_prune_keeps_recent_newest_and_unrelated_folders(self) -> None:
+        for name in (
+            "2026-12-01_120000",
+            "2026-12-10_120000.partial",
+            "2026-12-18_120001",
+            "2026-01-01 notes",
+            "2026-12-01_120000 2",
+        ):
+            (self.root / name).mkdir(parents=True)
+        removed = snapshot.prune(self.root, timedelta(days=7), NOW)
+        self.assertEqual(
+            [p.name for p in removed], ["2026-12-01_120000", "2026-12-10_120000.partial"]
+        )
+        removed = snapshot.prune(self.root, timedelta(days=7), NOW + timedelta(days=300))
+        self.assertEqual(removed, [])
+        self.assertEqual(len(list(self.root.iterdir())), 3)
+
+
+class RestoreTests(Case):
+    def restore(self) -> list[str]:
+        library = self.fetch()
+        return restore.restore(self.spotify, library, self.tmp / "progress.json", lambda _: None)
+
+    def test_restores_in_order_and_skips_rejected(self) -> None:
+        self.fake.bad_uris = {"spotify:track:57"}
+        self.assertEqual(self.restore(), ["spotify:track:57", "spotify:track:57"])
+        expected = [f"spotify:track:{n}" for n in range(230) if n != 57]
+        self.assertEqual(self.fake.contents, {"new1": expected})
+        liked = [f"spotify:track:{n}" for n in reversed(range(120)) if n != 57]
+        self.assertEqual(self.fake.saved, [*liked, "spotify:album:1"])
+        self.assertEqual(
+            self.fake.created,
+            [
+                {
+                    "name": "List mine",
+                    "public": True,
+                    "collaborative": False,
+                    "description": "Rock & roll",
+                }
+            ],
+        )
+
+    def test_resumes_without_duplicates(self) -> None:
+        def fail_second_batch(method, path):
+            if (
+                method == "POST"
+                and self.fake.requests.count(("POST", "/playlists/new1/items")) == 2
+            ):
+                self.fake.faults = [(500, {}, None)]
+
+        self.fake.on_request = fail_second_batch
+        with self.assertRaises(api.ApiError):
+            self.restore()
+        self.assertEqual(len(self.fake.contents["new1"]), 100)
+        self.fake.on_request = lambda method, path: None
+        self.restore()
+        self.assertEqual(len(self.fake.created), 1)
+        self.assertEqual(len(self.fake.contents["new1"]), 230)
+        self.assertEqual(len(self.fake.saved), 121)
+
+
+class ExpiryTests(unittest.TestCase):
+    def test_warns_two_weeks_before_180_days(self) -> None:
+        login = datetime(2026, 1, 1, tzinfo=UTC)
+        config = Config(logged_in_at=login.isoformat())
+        self.assertIsNone(config.expiry_warning(login + timedelta(days=165)))
+        self.assertIn("expires on", config.expiry_warning(login + timedelta(days=166)))
+        self.assertIn("expired on", config.expiry_warning(login + timedelta(days=180)))
+
+    def test_config_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Config(client_id="x", extra_playlist_ids=["y"]).save(Path(tmp))
+            self.assertEqual(Config.load(Path(tmp)).extra_playlist_ids, ["y"])
+            self.assertEqual(json.loads((Path(tmp) / "config.json").read_text())["client_id"], "x")
