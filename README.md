@@ -124,7 +124,31 @@ came from unless you add `--same-account`.
 The new account has to be added to your app under User Management in the dashboard, or use its own
 app's Client ID. If a restore is interrupted, run it again to continue where it stopped.
 
-Spotify sets new "date added" values. Local files, and songs Spotify has removed, cannot be restored.
+### If you lost access to the old account
+
+A restore needs only the backup files, not the old account. The app you created for backups belongs to
+the account that made it, so create a new one:
+
+1. Get Premium on the new account, which Spotify requires to create an app.
+2. Signed in to the new account, create an app in the
+   [Spotify dashboard](https://developer.spotify.com/dashboard) as in [Setup](#setup), with the same
+   redirect URI.
+3. Run `uv run spotify-backup restore` to check what will be restored. On a different Mac, get the code
+   first and add the path to the backup folder to this command and the next.
+4. Run `uv run spotify-backup restore --execute`. When asked for the Client ID, paste the new one.
+   Pressing Enter would use the old one, if this Mac has it saved.
+5. Check the account it shows, then type its name to start.
+
+To back up the new account from then on, run `uv run spotify-backup login` with the new Client ID.
+
+### What is not restored
+
+- The original "date added" values. Spotify sets new ones, but the originals stay in the backup. Songs
+  and albums are added oldest first, so their order is roughly the same.
+- Playlists you follow but don't own, and custom playlist covers, which are not in the backup.
+- Local files, and songs Spotify has removed.
+
+Anything Spotify rejects is listed at the end.
 
 ## Development
 
