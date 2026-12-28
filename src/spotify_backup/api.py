@@ -63,7 +63,8 @@ def send(
                 raise ApiError(error.code, message) from error
         except (OSError, http.client.HTTPException) as error:
             if last or not idempotent:
-                raise SpotifyError(f"Could not reach Spotify: {error}") from error
+                reason = getattr(error, "reason", error)
+                raise SpotifyError(f"Could not reach Spotify: {reason}") from error
             sleep(backoff)
     raise AssertionError("unreachable")
 

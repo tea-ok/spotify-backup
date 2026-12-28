@@ -101,7 +101,9 @@ Keychain as `spotify-backup`.
 
 `schedule` installs two launchd agents:
 
-- `spotify-backup.daily` runs every day at the time you set. If the Mac is asleep, it runs on wake.
+- `spotify-backup.daily` runs every day at the time you set. If the Mac is asleep or offline
+  then, the backup waits until it is awake and online. It gives up after 30 minutes awake without a
+  connection.
 - `spotify-backup.login` runs when you log in to the Mac, and makes a backup only if the last
   complete one is over 7 days old.
 

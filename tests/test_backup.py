@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from spotify_backup import api, restore, snapshot
+from spotify_backup import api, macos, restore, snapshot
 from spotify_backup.config import Config
 from spotify_backup.library import fetch_library
 
@@ -289,6 +289,41 @@ class RestoreTests(Case):
         self.assertEqual(len(self.fake.created), 1)
         self.assertEqual(len(self.fake.contents["new1"]), 230)
         self.assertEqual(len(self.fake.saved), 123)
+
+
+class PatienceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.clock = 0.0
+        self.enterContext(mock.patch("builtins.print"))
+        self.enterContext(mock.patch.object(macos.time, "monotonic", lambda: self.clock))
+        self.enterContext(mock.patch.object(macos.time, "sleep", self.advance))
+
+    def advance(self, seconds: float) -> None:
+        self.clock += seconds
+
+    def test_waits_until_ready(self) -> None:
+        with mock.patch.object(macos, "ready", lambda: self.clock >= 60):
+            macos.Patience().wait_until_ready()
+        self.assertEqual(self.clock, 60)
+
+    def test_total_wait_is_limited_across_retries(self) -> None:
+        patience = macos.Patience(seconds=600)
+        with mock.patch.object(macos, "ready", lambda: False):
+            patience.wait_until_ready()
+            patience.sleep(5)
+        self.assertEqual(self.clock, 605)
+
+    def test_brief_wake_during_sleep_is_not_ready(self) -> None:
+        for capabilities, expected in (
+            ("CPU Network", False),
+            ("CPU Graphics Audio Network", True),
+        ):
+            output = f"Current System Capabilities are: {capabilities} \n"
+            with (
+                mock.patch.object(macos.subprocess, "run", return_value=mock.Mock(stdout=output)),
+                mock.patch.object(macos.socket, "create_connection"),
+            ):
+                self.assertEqual(macos.ready(), expected)
 
 
 class ExpiryTests(unittest.TestCase):

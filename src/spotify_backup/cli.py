@@ -79,11 +79,14 @@ def cmd_backup(args: argparse.Namespace) -> None:
         print("The last complete backup is recent enough")
         return
     with only_one():
+        patience = macos.Patience()
+        patience.wait_until_ready()
+        now = datetime.now()
         refresh_token = macos.load_refresh_token()
         if not refresh_token or not config.account_id:
             raise SpotifyError("Not logged in. Run: uv run spotify-backup login")
         tokens = Tokens(config.client_id, refresh_token, on_rotate=macos.save_refresh_token)
-        spotify = Spotify(tokens)
+        spotify = Spotify(tokens, sleep=patience.sleep)
         me = spotify.me()
         if me["id"] != config.account_id:
             raise SpotifyError(f"Expected account {config.account_id} but got {me['id']}")
@@ -189,6 +192,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    sys.stdout.reconfigure(line_buffering=True)  # keeps the log in order
     try:
         args.run(args)
     except KeyboardInterrupt:
